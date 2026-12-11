@@ -831,14 +831,29 @@ let pendingStructural = false;
 
 function startMonitor() {
   monitor = spawn("pactl", ["subscribe"], { stdio: ["ignore", "pipe", "ignore"] });
+  let monitorBuf = "";
 
   monitor.stdout.on("data", (chunk) => {
-    // Distinguish structural changes (device added/removed) from state-only changes
-    // (volume/mute updates). Only structural changes need full re-resolution with name
-    // lookups and pw-dump; state-only changes just need a getVolume call per context.
-    if (/Event '(new|remove)'/.test(chunk.toString())) {
-      pendingStructural = true;
+    monitorBuf += chunk.toString();
+    const lines = monitorBuf.split("\n");
+    monitorBuf = lines.pop();
+
+    // Ignore client connect/disconnect events (including our own wpctl/pw-dump calls)
+    // to prevent a feedback loop. Only react to audio objects and server changes.
+    let relevant = false;
+    for (const line of lines) {
+      if (!/^Event '(new|remove|change)' on (sink|source|sink-input|source-output|server|card)\b/.test(line)) {
+        continue;
+      }
+      relevant = true;
+      // Distinguish structural changes (device/stream added/removed or default changed)
+      // from state-only changes (volume/mute updates).
+      if (/^Event '(new|remove)' on |^Event 'change' on server\b/.test(line)) {
+        pendingStructural = true;
+      }
     }
+    if (!relevant) return;
+
     // Debounce: coalesce rapid events into a single refresh
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
